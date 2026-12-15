@@ -318,16 +318,22 @@ function user_info {
     oidc_curl GET "$USERINFO_ENDPOINT" "$ACCESS_TOKEN" "${args[@]}" | jq $FIELD -r
 }
 
-function device_code {
+function device_code_request {
   client_auth_args "$DEVICE_ENDPOINT"
-  curl -sS --request POST --url $DEVICE_ENDPOINT \
+  args=(--request POST --url $DEVICE_ENDPOINT \
       --header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      "${CLIENT_AUTH[@]}" \
-  | jq $FIELD -r
+      "${CLIENT_AUTH[@]}"
+  )
+  [ -n "$SCOPE" ] && args+=(--data-urlencode "scope=$SCOPE")
+  curl -sS "${args[@]}"
 }
 
-function poll_token {
+function device_code {
+  device_code_request | jq $FIELD -r
+}
+
+function poll_token_request {
     client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
@@ -335,7 +341,52 @@ function poll_token {
       --data-urlencode device_code=$DEVICE_CODE \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code"
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}"
+}
+
+# poll_loop INTERVAL EXPIRES_IN : poll the token endpoint until the user has
+# approved or denied the request, or the device code has expired (RFC 8628 section 3.4/3.5)
+function poll_loop {
+  local interval=${1:-5} deadline=$(( $(date +%s) + ${2:-600} )) resp error
+  while true; do
+    resp=$(poll_token_request)
+    error=$(echo "$resp" | jq -r '.error // empty' 2>/dev/null)
+    case "$error" in
+      authorization_pending) ;;
+      slow_down) interval=$(( interval + 5 )) ;;
+      "") echo "$resp" | jq $FIELD -r; return 0 ;;
+      *) echo "$resp" | jq $FIELD -r; return 1 ;;
+    esac
+    if (( $(date +%s) + interval > deadline )); then
+      echo "Error: the device code has expired" >&2
+      return 1
+    fi
+    echo "-- $error, next poll in ${interval}s" >&2
+    sleep $interval
+  done
+}
+
+function poll_token {
+    if [[ "$WAIT" == 'true' ]]; then
+      poll_loop "$INTERVAL"
+    else
+      poll_token_request | jq $FIELD -r
+    fi
+}
+
+# device_flow : device authorization request, then poll until the user has logged in
+function device_flow {
+  local resp
+  resp=$(device_code_request)
+  DEVICE_CODE=$(echo "$resp" | jq -r '.device_code // empty')
+  if [ -z "$DEVICE_CODE" ]; then
+    echo "$resp" | jq -r .
+    return 1
+  fi
+  echo "$resp" | jq -r '"OPEN THIS URI IN YOUR WEB BROWSER\n" + (.verification_uri_complete // .verification_uri)
+    + (if .verification_uri_complete then "" else "\nAND ENTER THE CODE: " + .user_code end)' >&2
+  echo "user code: $(echo "$resp" | jq -r .user_code)" >&2
+  poll_loop "$(echo "$resp" | jq -r '.interval // 5')" "$(echo "$resp" | jq -r '.expires_in // 600')"
 }
 
 function implicit_grant {
@@ -648,7 +699,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval "
 
 
 
@@ -673,6 +724,7 @@ echo "    revoke"
 echo "    user_info"
 echo "    device_code"
 echo "    poll_token"
+echo "    device_flow"
 echo "    dpop_proof"
 echo "    dpop_jkt"
 echo "    decode_token"
@@ -691,6 +743,8 @@ echo " --client-key FILE: RSA or EC private key for private_key_jwt"
 echo " --client-key-id KID: kid header of the client assertion"
 echo " --client-assertion-alg ALG: signature algorithm of the client assertion (default: HS256, or from the key)"
 echo " --client-assertion-aud AUD: audience of the client assertion (default: token endpoint)"
+echo " --wait: with poll_token, poll until the user has logged in"
+echo " --interval SECONDS: polling interval for poll_token --wait (default: 5)"
 echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
 echo " --enable-dpop: bind tokens to a key with DPoP proofs (RFC 9449)"
 echo " --dpop-key FILE: EC P-256 private key for DPoP, generated if missing (default: ./dpop-key.pem)"
@@ -831,6 +885,16 @@ while (( "$#" )); do
     --cacert)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CACERT=$2
+        shift 2
+      fi
+      ;;
+    --wait)
+      WAIT=true
+      shift
+      ;;
+    --interval)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        INTERVAL=$2
         shift 2
       fi
       ;;
@@ -1259,8 +1323,8 @@ case "$OPERATION" in
       echo "Error: --client-id is missing" >&2
       exit 1
     fi
-    if [ -z "$CLIENT_SECRET" ]; then
-      echo "Error: --client-secret is missing" >&2
+    if [ -z "$CLIENT_SECRET" ] && [[ "${CLIENT_AUTH_METHOD:-client_secret_post}" == client_secret_* ]]; then
+      echo "Error: --client-secret is missing (or use --client-auth none for a public client)" >&2
       exit 1
     fi
     if [ -z "$DEVICE_ENDPOINT" ]; then
@@ -1277,8 +1341,8 @@ case "$OPERATION" in
       echo "Error: --client-id is missing" >&2
       exit 1
     fi
-    if [ -z "$CLIENT_SECRET" ]; then
-      echo "Error: --client-secret is missing" >&2
+    if [ -z "$CLIENT_SECRET" ] && [[ "${CLIENT_AUTH_METHOD:-client_secret_post}" == client_secret_* ]]; then
+      echo "Error: --client-secret is missing (or use --client-auth none for a public client)" >&2
       exit 1
     fi
     if [ -z "$DEVICE_CODE" ]; then
@@ -1289,6 +1353,19 @@ case "$OPERATION" in
       TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     poll_token
+    ;;
+  device_flow)
+    if [ -z "$OPENID_ENDPOINT" ] && { [ -z "$DEVICE_ENDPOINT" ] || [ -z "$TOKEN_ENDPOINT" ]; }; then
+      echo "Error: --device-authorization-endpoint and --token-endpoint are missing, you can also use --openid-endpoint" >&2
+      exit 1
+    fi
+    if [ -z "$CLIENT_ID" ]; then
+      echo "Error: --client-id is missing" >&2
+      exit 1
+    fi
+    [ -z "$DEVICE_ENDPOINT" ] && DEVICE_ENDPOINT=$(discover device_authorization_endpoint)
+    [ -z "$TOKEN_ENDPOINT" ] && TOKEN_ENDPOINT=$(discover token_endpoint)
+    device_flow
     ;;
   dpop_proof)
     if [ -z "$HTU" ]; then

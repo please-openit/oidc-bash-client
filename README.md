@@ -27,6 +27,7 @@ Supported operations are :
 - decode and verify a JWT (signature with the server keys, exp, nbf, iss)
 - device code
 - poll token
+- device flow, with automatic polling (RFC 8628)
 
 Use it as a guide for oauth2/openid connect discovery or in any testing/integration process. Script is totally stateless, save the output of a command in variables to reuse tokens.
 
@@ -434,7 +435,9 @@ Initiate a device_code flow
 
 --client-id
 
---client-secret
+--client-secret (or `--client-auth none` for a public client)
+
+--scope (optionnal)
 
 ### poll_token
 
@@ -444,6 +447,28 @@ Get a token (poll operation, renew if necessary), IE for a device_code flow
 
 --client-id
 
---client-secret
+--client-secret (or `--client-auth none` for a public client)
 
 --device-code
+
+--wait (optionnal) : poll until the user has logged in, following `authorization_pending` and `slow_down` answers (RFC 8628)
+
+--interval SECONDS (optionnal, default 5) : polling interval with --wait
+
+### device_flow
+
+[https://datatracker.ietf.org/doc/html/rfc8628](https://datatracker.ietf.org/doc/html/rfc8628)
+
+The whole device flow in one command : the device authorization request, then the URI and user code to open in a browser are printed (on stderr), and the token endpoint is polled at the interval given by the server until the user logs in, denies the request or the code expires. The token response is printed on stdout.
+
+--openid-endpoint OR --device-authorization-endpoint and --token-endpoint
+
+--client-id
+
+--client-secret (or `--client-auth none` for a public client)
+
+--scope (optionnal)
+
+```
+./oidc-client.sh --operation device_flow --openid-endpoint $OIDC --client-id my-cli --client-auth none --scope openid
+```
