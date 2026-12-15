@@ -573,6 +573,33 @@ function end_session {
     oidc_curl POST "$END_SESSION_ENDPOINT" "$ACCESS_TOKEN" "${args[@]}" | jq $FIELD -r
 }
 
+# RP-initiated logout (OpenID Connect RP-Initiated Logout 1.0) : the user is
+# logged out by opening the end session endpoint in the browser
+function rp_initiated_logout {
+  local url="$END_SESSION_ENDPOINT?client_id=$(urlencode "$CLIENT_ID")"
+  [ -n "$ID_TOKEN" ] && url="$url&id_token_hint=$(urlencode "$ID_TOKEN")"
+  [ -n "$POST_LOGOUT_REDIRECT_URI" ] && url="$url&post_logout_redirect_uri=$(urlencode "$POST_LOGOUT_REDIRECT_URI")"
+  [[ "$ADD_STATE" == 'true' ]] && url="$url&state=$(urlencode "$STATE")"
+  [ -n "$LOGOUT_HINT" ] && url="$url&logout_hint=$(urlencode "$LOGOUT_HINT")"
+  echo "OPEN THIS URI IN YOUR WEB BROWSER"
+  echo "$url"
+
+  # local post logout redirect URI : wait for the redirect and show its parameters
+  local port
+  port=$(echo "$POST_LOGOUT_REDIRECT_URI" | sed -nE 's#^http://(localhost|127\.0\.0\.1):([0-9]+).*$#\2#p')
+  if [ -n "$port" ]; then
+    echo "-- LISTENING ON PORT $port FOR THE POST LOGOUT REDIRECT"
+    local request
+    request=$(printf 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<html><body>You are logged out, you can close this window.</body></html>' \
+      | nc -l $port | head -1 | cut -d ' ' -f2)
+    echo "-- redirected to $request"
+    if [[ "$ADD_STATE" == 'true' ]]; then
+      [ "$(echo "$request" | sed -n 's/^.*state=\([^&]*\).*$/\1/p')" == "$(urlencode "$STATE")" ] \
+        && echo "-- state OK" || { echo "Error: state mismatch" >&2; return 1; }
+    fi
+  fi
+}
+
 function dpop_proof_operation {
     dpop_proof "$HTM" "$HTU" "$ACCESS_TOKEN"
 }
@@ -718,7 +745,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer --id-token --post-logout-redirect-uri --logout-hint "
 
 
 
@@ -732,6 +759,7 @@ echo "    get_oidc_server_infos"
 echo "    client_credentials"
 echo "    resource_owner_password_grant"
 echo "    end_session"
+echo "    rp_initiated_logout"
 echo "    refresh_token"
 echo "    jwt_bearer"
 echo "    token_exchange"
@@ -769,6 +797,7 @@ echo " --audience AUD: target audience of token_exchange, can be repeated"
 echo " --actor-token / --actor-token-type: delegation, for token_exchange"
 echo " --requested-subject USER: impersonation with token_exchange (Keycloak)"
 echo " --requested-issuer IDP: get a token from an identity provider with token_exchange (Keycloak)"
+echo " --id-token / --post-logout-redirect-uri / --logout-hint: for rp_initiated_logout"
 echo " --wait: with poll_token, poll until the user has logged in"
 echo " --interval SECONDS: polling interval for poll_token --wait (default: 5)"
 echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
@@ -959,6 +988,24 @@ while (( "$#" )); do
     --requested-issuer)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REQUESTED_ISSUER=$2
+        shift 2
+      fi
+      ;;
+    --id-token)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        ID_TOKEN=$2
+        shift 2
+      fi
+      ;;
+    --post-logout-redirect-uri)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        POST_LOGOUT_REDIRECT_URI=$2
+        shift 2
+      fi
+      ;;
+    --logout-hint)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        LOGOUT_HINT=$2
         shift 2
       fi
       ;;
@@ -1192,6 +1239,20 @@ case "$OPERATION" in
       TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     resource_owner_password_grant
+    ;;
+  rp_initiated_logout)
+    if [ -z "$OPENID_ENDPOINT" ] && [ -z "$END_SESSION_ENDPOINT" ]; then
+      echo "Error: --end-session-endpoint is missing, you can also use --openid-endpoint" >&2
+      exit 1
+    fi
+    if [ -n "$POST_LOGOUT_REDIRECT_URI" ] && [ -z "$ID_TOKEN" ] && [ -z "$CLIENT_ID" ]; then
+      echo "Error: --post-logout-redirect-uri needs --id-token or --client-id" >&2
+      exit 1
+    fi
+    if [ -z "$END_SESSION_ENDPOINT" ]; then
+      END_SESSION_ENDPOINT=$(discover end_session_endpoint)
+    fi
+    rp_initiated_logout
     ;;
   end_session)
     if [ -z "$OPENID_ENDPOINT" ] && [ -z "$END_SESSION_ENDPOINT" ]; then

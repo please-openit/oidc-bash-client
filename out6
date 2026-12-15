@@ -1,0 +1,5 @@
+OPEN THIS URI IN YOUR WEB BROWSER
+http://localhost:8099/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A8096%2F&state=s1
+-- LISTENING ON PORT 8096 FOR THE POST LOGOUT REDIRECT
+-- redirected to /?state=evil
+Error: state mismatch

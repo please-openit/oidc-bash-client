@@ -17,6 +17,7 @@ Supported operations are :
 - jwt bearer (jwt authorization grant)
 - refresh token
 - end session
+- RP-initiated logout (OpenID Connect)
 - token introspection
 - token revocation (RFC 7009)
 - pushed authorization request / PAR (RFC 9126)
@@ -252,6 +253,28 @@ Just log out the user by revoking tokens
 --client-id
 
 --client-secret (optionnal if client is public)
+
+### rp_initiated_logout
+
+[https://openid.net/specs/openid-connect-rpinitiated-1_0.html](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)
+
+Standard OpenID Connect logout : shows the end session URI to open in your web browser, so the user session is closed on the server (end_session is a Keycloak specific backchannel logout with the refresh token). If the post logout redirect URI is local (`http://localhost:PORT` or `http://127.0.0.1:PORT`), the script waits for the redirect and checks the state.
+
+--openid-endpoint OR --end-session-endpoint
+
+--client-id
+
+--id-token (optionnal, recommended) : sent as `id_token_hint`
+
+--post-logout-redirect-uri (optionnal) : must be registered for the client
+
+--state [STATE] (optionnal)
+
+--logout-hint (optionnal)
+
+```
+./oidc-client.sh --operation rp_initiated_logout --openid-endpoint $OIDC --client-id $ID --id-token $IDT --post-logout-redirect-uri http://localhost:8080 --state
+```
 
 ### refresh_token
 
