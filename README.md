@@ -21,6 +21,7 @@ Supported operations are :
 - token revocation (RFC 7009)
 - pushed authorization request / PAR (RFC 9126)
 - DPoP, sender-constrained tokens (RFC 9449)
+- client authentication : client_secret_post, client_secret_basic, client_secret_jwt, private_key_jwt (RFC 7523)
 - user infos
 - device code
 - poll token
@@ -98,6 +99,34 @@ Feel free to test it with a realm you can get at [https://realms.please-open.it]
 ## Filter
 
 Each operation output some formatted JSON code. By using --field argument, you can filter the output with JQ [grammar](https://jqplay.org/).
+
+## Client authentication
+
+[https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication](https://openid.net/specs/openid-connect-core-1_0.html#ClientAuthentication)
+
+By default, `client_id` and `client_secret` are sent in the request body (`client_secret_post`), except for token_introspect which uses `client_secret_basic`. Use `--client-auth` to choose another method, for every operation calling the authorization server (token, PAR, device, introspection, revocation, end session).
+
+--client-auth METHOD :
+
+- `client_secret_post` : id and secret in the body
+- `client_secret_basic` : HTTP Basic authentication
+- `client_secret_jwt` : a JWT signed with the client secret (HS256), RFC 7523
+- `private_key_jwt` : a JWT signed with the client private key (RS256, ES256, ES384 or ES512 depending on the key), RFC 7523
+- `none` : public client, only `client_id` is sent
+
+--client-key FILE : PEM private key (RSA or EC), for `private_key_jwt`
+
+--client-key-id KID (optionnal) : `kid` header of the assertion, if the server has several keys for the client
+
+--client-assertion-alg ALG (optionnal) : HS256/384/512, RS256/384/512, PS256/384/512, ES256/384/512
+
+--client-assertion-aud AUD (optionnal) : audience of the assertion, the token endpoint by default (some servers expect the issuer)
+
+```
+./oidc-client.sh --operation client_credentials --openid-endpoint $OIDC --client-id $ID --client-auth private_key_jwt --client-key ./client.pem
+```
+
+On Keycloak, choose "Signed JWT" (private_key_jwt) or "Signed JWT with client secret" (client_secret_jwt) in the client credentials tab, and import the public key or certificate.
 
 ## DPoP (RFC 9449)
 

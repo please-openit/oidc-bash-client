@@ -4,12 +4,124 @@ HTTP_PORT=8080
 DPOP_KEY=./dpop-key.pem
 
 # ---------------------------------------------------------------------------
-# DPoP (RFC 9449) helpers
+# JWT / JWS helpers
 # ---------------------------------------------------------------------------
 
 function b64url {
   base64 | tr -d '=\n' | tr '/+' '_-'
 }
+
+function urlencode {
+  jq -rn --arg v "$1" '$v|@uri'
+}
+
+# der_ecdsa_to_raw SIZE : convert a DER ECDSA signature (stdin) to raw r||s,
+# SIZE bytes each, as required by JWS (RFC 7518 section 3.4)
+function der_ecdsa_to_raw {
+  local hexlen=$(( $1 * 2 ))
+  openssl asn1parse -inform DER 2>/dev/null \
+    | awk -F: '/INTEGER/{print $NF}' \
+    | while read i; do printf "%0${hexlen}s" "$i" | tr ' ' 0 | tail -c $hexlen; done \
+    | xxd -r -p
+}
+
+# jws_sign ALG KEY : sign stdin with a private key file (RS/PS/ES) or a secret (HS),
+# print the base64url signature
+function jws_sign {
+  local alg=$1 key=$2
+  case "$alg" in
+    HS256|HS384|HS512) openssl dgst -sha${alg:2} -hmac "$key" -binary ;;
+    RS256|RS384|RS512) openssl dgst -sha${alg:2} -sign "$key" ;;
+    PS256|PS384|PS512) openssl dgst -sha${alg:2} -sign "$key" \
+                         -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest ;;
+    ES256) openssl dgst -sha256 -sign "$key" | der_ecdsa_to_raw 32 ;;
+    ES384) openssl dgst -sha384 -sign "$key" | der_ecdsa_to_raw 48 ;;
+    ES512) openssl dgst -sha512 -sign "$key" | der_ecdsa_to_raw 66 ;;
+    *) echo "Error: unsupported signature algorithm $alg" >&2; return 1 ;;
+  esac | b64url
+}
+
+# jwt_sign ALG KEY HEADER_JSON PAYLOAD_JSON : print a compact signed JWT
+function jwt_sign {
+  local h p
+  h=$(printf '%s' "$3" | b64url)
+  p=$(printf '%s' "$4" | b64url)
+  echo "$h.$p.$(printf '%s.%s' "$h" "$p" | jws_sign "$1" "$2")"
+}
+
+# key_alg KEY_FILE : default JWS algorithm for a private key
+function key_alg {
+  local txt
+  txt=$(openssl pkey -in "$1" -noout -text 2>/dev/null)
+  case "$txt" in
+    *prime256v1*|*P-256*) echo ES256 ;;
+    *secp384r1*|*P-384*) echo ES384 ;;
+    *secp521r1*|*P-521*) echo ES512 ;;
+    *modulus*) echo RS256 ;;
+    *) echo "Error: $1 is not a RSA or EC (P-256, P-384, P-521) private key" >&2; return 1 ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# Client authentication
+# ---------------------------------------------------------------------------
+
+# client_assertion ALG KEY AUDIENCE : JWT for client_secret_jwt / private_key_jwt (RFC 7523)
+function client_assertion {
+  local alg=$1 key=$2 aud=$3 now header payload
+  now=$(date +%s)
+  header=$(jq -cn --arg alg "$alg" --arg kid "$CLIENT_KEY_ID" \
+    '{alg:$alg, typ:"JWT"} + (if $kid != "" then {kid:$kid} else {} end)')
+  payload=$(jq -cn --arg id "$CLIENT_ID" --arg aud "$aud" --arg jti "$(openssl rand -hex 16)" \
+    --argjson now "$now" '{iss:$id, sub:$id, aud:$aud, jti:$jti, iat:$now, exp:($now + 60)}')
+  jwt_sign "$alg" "$key" "$header" "$payload"
+}
+
+# client_auth_args ENDPOINT [DEFAULT_METHOD]
+# Fill the CLIENT_AUTH array with the curl arguments authenticating the client,
+# according to --client-auth (default : client_secret_post).
+function client_auth_args {
+  local method=${CLIENT_AUTH_METHOD:-${2:-client_secret_post}} aud alg assertion
+  case "$method" in
+    client_secret_post)
+      CLIENT_AUTH=(--data-urlencode "client_id=$CLIENT_ID" --data-urlencode "client_secret=$CLIENT_SECRET")
+      ;;
+    client_secret_basic)
+      # RFC 6749 section 2.3.1 : id and secret are form-urlencoded before base64
+      CLIENT_AUTH=(--user "$(urlencode "$CLIENT_ID"):$(urlencode "$CLIENT_SECRET")")
+      ;;
+    client_secret_jwt|private_key_jwt)
+      if [ -z "$CLIENT_ASSERTION_AUD" ] && [ -z "$TOKEN_ENDPOINT" ] && [ -n "$OPENID_ENDPOINT" ]; then
+        TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      fi
+      # RFC 7523 : the token endpoint URL identifies the authorization server
+      aud=${CLIENT_ASSERTION_AUD:-${TOKEN_ENDPOINT:-$1}}
+      if [ "$method" == client_secret_jwt ]; then
+        [ -z "$CLIENT_SECRET" ] && { echo "Error: --client-secret is missing" >&2; exit 1; }
+        alg=${CLIENT_ASSERTION_ALG:-HS256}
+        assertion=$(client_assertion "$alg" "$CLIENT_SECRET" "$aud") || exit 1
+      else
+        [ -z "$CLIENT_KEY" ] && { echo "Error: --client-key is missing" >&2; exit 1; }
+        alg=${CLIENT_ASSERTION_ALG:-$(key_alg "$CLIENT_KEY")} || exit 1
+        assertion=$(client_assertion "$alg" "$CLIENT_KEY" "$aud") || exit 1
+      fi
+      CLIENT_AUTH=(--data-urlencode "client_id=$CLIENT_ID"
+        --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        --data-urlencode "client_assertion=$assertion")
+      ;;
+    none)
+      CLIENT_AUTH=(--data-urlencode "client_id=$CLIENT_ID")
+      ;;
+    *)
+      echo "Error: unsupported client authentication method $method" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# DPoP (RFC 9449) helpers
+# ---------------------------------------------------------------------------
 
 # Load the DPoP private key (EC P-256), or generate it if the file is missing.
 # The key must be kept between calls : tokens are bound to it.
@@ -41,21 +153,15 @@ function dpop_proof {
   local htm=$1 htu=${2%%[?#]*} token=$3
   local ath=""
   [ -n "$token" ] && ath=$(printf '%s' "$token" | openssl dgst -sha256 -binary | b64url)
-  local header payload sig
-  header=$(printf '{"typ":"dpop+jwt","alg":"ES256","jwk":%s}' "$DPOP_JWK" | b64url)
+  local header payload
+  header=$(printf '{"typ":"dpop+jwt","alg":"ES256","jwk":%s}' "$DPOP_JWK")
   payload=$(jq -cn \
     --arg jti "$(openssl rand -hex 16)" --arg htm "$htm" --arg htu "$htu" \
     --argjson iat "$(date +%s)" --arg ath "$ath" --arg nonce "$DPOP_NONCE" \
     '{jti:$jti, htm:$htm, htu:$htu, iat:$iat}
      + (if $ath != "" then {ath:$ath} else {} end)
-     + (if $nonce != "" then {nonce:$nonce} else {} end)' | tr -d '\n' | b64url)
-  # openssl produces a DER signature, JWS needs raw r||s (2 x 32 bytes)
-  sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$DPOP_KEY" \
-    | openssl asn1parse -inform DER 2>/dev/null \
-    | awk -F: '/INTEGER/{print $NF}' \
-    | while read i; do printf '%064s' "$i" | tr ' ' 0 | tail -c 64; done \
-    | xxd -r -p | b64url)
-  echo "$header.$payload.$sig"
+     + (if $nonce != "" then {nonce:$nonce} else {} end)')
+  jwt_sign ES256 "$DPOP_KEY" "$header" "$payload"
 }
 
 # oidc_curl METHOD URL ACCESS_TOKEN_FOR_ATH [curl args...]
@@ -97,20 +203,20 @@ function get_oidc_server_infos {
 }
 
 function client_credentials {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data grant_type=client_credentials
     )
     oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function token_exchange {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
       --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
       --data subject_token=$ACCESS_TOKEN \
@@ -120,10 +226,10 @@ function token_exchange {
 }
 
 function resource_owner_password_grant {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data username=$USERNAME \
       --data password=$PASSWORD \
       --data scope=$SCOPE \
@@ -133,10 +239,10 @@ function resource_owner_password_grant {
 }
 
 function jwt_bearer {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data scope=$SCOPE \
       --data-urlencode assertion=$ASSERTION \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer"
@@ -145,10 +251,10 @@ function jwt_bearer {
 }
 
 function refresh_token {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data refresh_token=$REFRESH_TOKEN \
       --data grant_type=refresh_token
     )
@@ -156,10 +262,12 @@ function refresh_token {
 }
 
 function token_introspect {
+    # historically client_secret_basic for introspection, --client-auth overrides it
+    client_auth_args "$TOKEN_INTROSPECTION_ENDPOINT" client_secret_basic
     curl -sS --request POST --url $TOKEN_INTROSPECTION_ENDPOINT \
       --header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --user $CLIENT_ID:$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data token=$ACCESS_TOKEN \
  | jq $FIELD -r
 }
@@ -167,11 +275,11 @@ function token_introspect {
 function revoke {
     # RFC 7009 : a successful revocation returns an empty HTTP 200 response,
     # so we don't pipe to jq (only an error body, if any, is printed).
+    client_auth_args "$REVOCATION_ENDPOINT"
     args=(--request POST --url $REVOCATION_ENDPOINT \
       --header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data token=$TOKEN
     )
     [[ ! -z "$TOKEN_TYPE_HINT" ]] && args+=(--data token_type_hint="$TOKEN_TYPE_HINT")
@@ -187,19 +295,19 @@ function user_info {
 }
 
 function device_code {
+  client_auth_args "$DEVICE_ENDPOINT"
   curl -sS --request POST --url $DEVICE_ENDPOINT \
       --header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
   | jq $FIELD -r
 }
 
 function poll_token {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data-urlencode device_code=$DEVICE_CODE \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code"
     )
@@ -261,10 +369,10 @@ function implicit_grant {
 function pushed_authorization_request {
   # RFC 9126 : push the authorization request parameters to the PAR endpoint,
   # the server answers with a request_uri to be used in the authorization request.
+  client_auth_args "$PAR_ENDPOINT"
   par_args=(--header 'Accept: */*' \
     --header 'Content-Type: application/x-www-form-urlencoded' \
-    --data client_id=$CLIENT_ID \
-    --data client_secret=$CLIENT_SECRET \
+    "${CLIENT_AUTH[@]}" \
     --data response_type=code \
     --data response_mode=query \
     --data scope=$SCOPE \
@@ -346,10 +454,10 @@ function authorization_code_grant {
 }
 
 function auth_code {
+    client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data-urlencode code=$AUTHORIZATION_CODE \
       --data redirect_uri=$REDIRECT_URI \
       --data grant_type=authorization_code
@@ -361,11 +469,11 @@ function auth_code {
 }
 
 function end_session {
+    client_auth_args "$END_SESSION_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --header "Authorization: $(auth_scheme) $ACCESS_TOKEN" \
-      --data client_id=$CLIENT_ID \
-      --data client_secret=$CLIENT_SECRET \
+      "${CLIENT_AUTH[@]}" \
       --data refresh_token=$REFRESH_TOKEN
     )
     oidc_curl POST "$END_SESSION_ENDPOINT" "$ACCESS_TOKEN" "${args[@]}" | jq $FIELD -r
@@ -392,7 +500,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud "
 
 
 
@@ -425,6 +533,12 @@ echo " --redirect-http-port : open a port and listen for a redirect"
 echo " --random-redirect-http-port : open a random port and listen for a redirect"
 echo " --enable-pkce: to use PKCE authorization code flow"
 echo " --enable-par: to push the authorization request (RFC 9126) before authorization_code_grant"
+echo " --client-auth METHOD: client authentication, client_secret_post (default), client_secret_basic,"
+echo "     client_secret_jwt, private_key_jwt or none (public client)"
+echo " --client-key FILE: RSA or EC private key for private_key_jwt"
+echo " --client-key-id KID: kid header of the client assertion"
+echo " --client-assertion-alg ALG: signature algorithm of the client assertion (default: HS256, or from the key)"
+echo " --client-assertion-aud AUD: audience of the client assertion (default: token endpoint)"
 echo " --enable-dpop: bind tokens to a key with DPoP proofs (RFC 9449)"
 echo " --dpop-key FILE: EC P-256 private key for DPoP, generated if missing (default: ./dpop-key.pem)"
 echo " --dpop-nonce NONCE: server provided nonce to put in the DPoP proof"
@@ -518,6 +632,36 @@ while (( "$#" )); do
     --enable-pkce)
       PKCE=true
       shift
+      ;;
+    --client-auth)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_AUTH_METHOD=$2
+        shift 2
+      fi
+      ;;
+    --client-key)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_KEY=$2
+        shift 2
+      fi
+      ;;
+    --client-key-id)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_KEY_ID=$2
+        shift 2
+      fi
+      ;;
+    --client-assertion-alg)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_ASSERTION_ALG=$2
+        shift 2
+      fi
+      ;;
+    --client-assertion-aud)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_ASSERTION_AUD=$2
+        shift 2
+      fi
       ;;
     --enable-dpop)
       DPOP=true
