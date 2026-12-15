@@ -269,7 +269,9 @@ Renew an access_token using a refresh_token
 
 [https://www.mathieupassenaud.fr/token-exchange-keycloak/](https://www.mathieupassenaud.fr/token-exchange-keycloak/)
 
-Perform a token_exchange operation
+[https://datatracker.ietf.org/doc/html/rfc8693](https://datatracker.ietf.org/doc/html/rfc8693)
+
+Perform a token_exchange operation (RFC 8693)
 
 --openid-endpoint OR --token-endpoint
 
@@ -277,9 +279,29 @@ Perform a token_exchange operation
 
 --client-secret
 
---access_token
+--subject-token (or --access-token) : the token to exchange
 
---issuer
+--subject-token-type (optionnal, default `access_token`) : `access_token`, `refresh_token`, `id_token`, `jwt`, `saml1`, `saml2` or a full URN
+
+--requested-token-type (optionnal) : same values
+
+--audience (optionnal, can be repeated) : the client(s) the new token is for
+
+--scope (optionnal)
+
+--actor-token and --actor-token-type (optionnal) : delegation, the actor acting on behalf of the subject
+
+Keycloak extensions :
+
+--issuer (optionnal) : `subject_issuer`, the identity provider alias of an external token
+
+--requested-subject (optionnal) : impersonation, the user to get a token for
+
+--requested-issuer (optionnal) : the identity provider alias to get a stored external token from
+
+```
+./oidc-client.sh --operation token_exchange --openid-endpoint $OIDC --client-id gateway --client-secret $SECRET --access-token $AT --audience backend-api
+```
 
 ### jwt_bearer
 

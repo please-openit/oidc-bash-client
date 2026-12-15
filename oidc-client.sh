@@ -236,16 +236,35 @@ function client_credentials {
     oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
+# token_type_urn TYPE : RFC 8693 token type identifier, from a short name
+# (access_token, refresh_token, id_token, jwt, saml1, saml2) or a full URN
+function token_type_urn {
+  case "$1" in
+    access_token|refresh_token|id_token|jwt|saml1|saml2) echo "urn:ietf:params:oauth:token-type:$1" ;;
+    *) echo "$1" ;;
+  esac
+}
+
 function token_exchange {
     client_auth_args "$TOKEN_ENDPOINT"
     args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       "${CLIENT_AUTH[@]}" \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
-      --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
-      --data subject_token=$ACCESS_TOKEN \
-      --data subject_issuer=$ISSUER
+      --data-urlencode "subject_token=${SUBJECT_TOKEN:-$ACCESS_TOKEN}" \
+      --data-urlencode "subject_token_type=$(token_type_urn "${SUBJECT_TOKEN_TYPE:-access_token}")"
     )
+    [ -n "$REQUESTED_TOKEN_TYPE" ] && args+=(--data-urlencode "requested_token_type=$(token_type_urn "$REQUESTED_TOKEN_TYPE")")
+    for aud in "${AUDIENCES[@]}"; do args+=(--data-urlencode "audience=$aud"); done
+    [ -n "$SCOPE" ] && args+=(--data-urlencode "scope=$SCOPE")
+    if [ -n "$ACTOR_TOKEN" ]; then
+      args+=(--data-urlencode "actor_token=$ACTOR_TOKEN" \
+             --data-urlencode "actor_token_type=$(token_type_urn "${ACTOR_TOKEN_TYPE:-access_token}")")
+    fi
+    # Keycloak extensions : external token (subject_issuer), impersonation, brokered token
+    [ -n "$ISSUER" ] && args+=(--data-urlencode "subject_issuer=$ISSUER")
+    [ -n "$REQUESTED_SUBJECT" ] && args+=(--data-urlencode "requested_subject=$REQUESTED_SUBJECT")
+    [ -n "$REQUESTED_ISSUER" ] && args+=(--data-urlencode "requested_issuer=$REQUESTED_ISSUER")
     oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
@@ -699,7 +718,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer "
 
 
 
@@ -743,6 +762,13 @@ echo " --client-key FILE: RSA or EC private key for private_key_jwt"
 echo " --client-key-id KID: kid header of the client assertion"
 echo " --client-assertion-alg ALG: signature algorithm of the client assertion (default: HS256, or from the key)"
 echo " --client-assertion-aud AUD: audience of the client assertion (default: token endpoint)"
+echo " --subject-token / --subject-token-type: token to exchange and its type, for token_exchange"
+echo "     (access_token (default), refresh_token, id_token, jwt, saml1, saml2 or a URN)"
+echo " --requested-token-type TYPE: type of the token to get with token_exchange"
+echo " --audience AUD: target audience of token_exchange, can be repeated"
+echo " --actor-token / --actor-token-type: delegation, for token_exchange"
+echo " --requested-subject USER: impersonation with token_exchange (Keycloak)"
+echo " --requested-issuer IDP: get a token from an identity provider with token_exchange (Keycloak)"
 echo " --wait: with poll_token, poll until the user has logged in"
 echo " --interval SECONDS: polling interval for poll_token --wait (default: 5)"
 echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
@@ -885,6 +911,54 @@ while (( "$#" )); do
     --cacert)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CACERT=$2
+        shift 2
+      fi
+      ;;
+    --subject-token)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        SUBJECT_TOKEN=$2
+        shift 2
+      fi
+      ;;
+    --subject-token-type)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        SUBJECT_TOKEN_TYPE=$2
+        shift 2
+      fi
+      ;;
+    --requested-token-type)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REQUESTED_TOKEN_TYPE=$2
+        shift 2
+      fi
+      ;;
+    --audience)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        AUDIENCES+=("$2")
+        shift 2
+      fi
+      ;;
+    --actor-token)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        ACTOR_TOKEN=$2
+        shift 2
+      fi
+      ;;
+    --actor-token-type)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        ACTOR_TOKEN_TYPE=$2
+        shift 2
+      fi
+      ;;
+    --requested-subject)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REQUESTED_SUBJECT=$2
+        shift 2
+      fi
+      ;;
+    --requested-issuer)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REQUESTED_ISSUER=$2
         shift 2
       fi
       ;;
@@ -1186,12 +1260,8 @@ case "$OPERATION" in
       echo "Error: --client-id or --client-secret is missing" >&2
       exit 1
     fi
-    if [ -z "$ACCESS_TOKEN" ]; then
-      echo "Error: --access-token is missing" >&2
-      exit 1
-    fi
-    if [ -z "$ISSUER" ]; then
-      echo "Error: --issuer is missing" >&2
+    if [ -z "$SUBJECT_TOKEN" ] && [ -z "$ACCESS_TOKEN" ]; then
+      echo "Error: --subject-token (or --access-token) is missing" >&2
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
