@@ -507,6 +507,130 @@ function dpop_proof_operation {
     dpop_proof "$HTM" "$HTU" "$ACCESS_TOKEN"
 }
 
+function b64url_decode {
+  local v
+  v=$(printf '%s' "$1" | tr '_-' '/+')
+  while (( ${#v} % 4 )); do v="$v="; done
+  printf '%s' "$v" | base64 -d
+}
+
+# der_tlv TAG HEX : DER encoding of a value (hex)
+function der_tlv {
+  local len=$(( ${#2} / 2 ))
+  if (( len < 128 )); then printf '%s%02x%s' "$1" $len "$2"
+  elif (( len < 256 )); then printf '%s81%02x%s' "$1" $len "$2"
+  else printf '%s82%04x%s' "$1" $len "$2"
+  fi
+}
+
+# der_uint HEX : DER INTEGER (unsigned big endian value)
+function der_uint {
+  local v
+  v=$(printf '%s' "$1" | sed 's/^\(00\)*//')
+  [ -z "$v" ] && v=00
+  (( 0x${v:0:2} >= 0x80 )) && v="00$v"
+  der_tlv 02 "$v"
+}
+
+# jwk_to_pem JWK_JSON : print the PEM public key of a JWK (x5c, RSA, EC, Ed25519)
+function jwk_to_pem {
+  local jwk=$1 x5c kty hex
+  x5c=$(echo "$jwk" | jq -r '.x5c[0] // empty')
+  if [ -n "$x5c" ]; then
+    printf -- '-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n' "$x5c" \
+      | openssl x509 -pubkey -noout
+    return
+  fi
+  b64hex() { b64url_decode "$(echo "$jwk" | jq -r ".$1")" | xxd -p | tr -d '\n'; }
+  kty=$(echo "$jwk" | jq -r .kty)
+  case "$kty/$(echo "$jwk" | jq -r '.crv // empty')" in
+    RSA/)
+      # SubjectPublicKeyInfo { rsaEncryption, BIT STRING { RSAPublicKey { n, e } } }
+      hex=$(der_tlv 30 "300d06092a864886f70d0101010500$(der_tlv 03 "00$(der_tlv 30 "$(der_uint "$(b64hex n)")$(der_uint "$(b64hex e)")")")") ;;
+    EC/P-256) hex="3059301306072a8648ce3d020106082a8648ce3d03010703420004$(b64hex x)$(b64hex y)" ;;
+    EC/P-384) hex="3076301006072a8648ce3d020106052b8104002203620004$(b64hex x)$(b64hex y)" ;;
+    EC/P-521) hex="30819b301006072a8648ce3d020106052b810400230381860004$(b64hex x)$(b64hex y)" ;;
+    OKP/Ed25519) hex="302a300506032b6570032100$(b64hex x)" ;;
+    *) echo "Error: unsupported key type $kty" >&2; return 1 ;;
+  esac
+  echo -n "$hex" | xxd -r -p | openssl pkey -pubin -inform DER
+}
+
+function decode_token {
+  local jwt=${TOKEN:-$ACCESS_TOKEN} parts
+  parts=$(echo "$jwt" | tr '.' '\n' | wc -l | tr -d ' ')
+  local header payload
+  header=$(b64url_decode "$(echo "$jwt" | cut -d. -f1)")
+  if [ "$parts" == 5 ]; then
+    # JWE : only the protected header is readable
+    jq -n --argjson h "$header" '{header:$h, payload:"encrypted (JWE)"}' | jq $FIELD -r
+    return
+  fi
+  payload=$(b64url_decode "$(echo "$jwt" | cut -d. -f2)")
+  jq -n --argjson h "$header" --argjson p "$payload" '{header:$h, payload:$p}' | jq $FIELD -r
+}
+
+# verify_token : check the signature with the server keys (jwks_uri), then exp, nbf and iss
+function verify_token {
+  local jwt=${TOKEN:-$ACCESS_TOKEN} h p sg alg kid header payload jwk tmp sig_ok=false
+  IFS=. read h p sg <<<"$jwt"
+  header=$(b64url_decode "$h")
+  payload=$(b64url_decode "$p")
+  alg=$(echo "$header" | jq -r .alg)
+  kid=$(echo "$header" | jq -r '.kid // empty')
+  tmp=$(mktemp -d)
+  printf '%s.%s' "$h" "$p" > "$tmp/data"
+  b64url_decode "$sg" > "$tmp/sig"
+
+  if [[ "$alg" == HS* ]]; then
+    [ "$(openssl dgst -sha${alg:2} -hmac "$CLIENT_SECRET" -binary < "$tmp/data" | b64url)" == "$sg" ] && sig_ok=true
+  else
+    jwk=$(curl -sS "$JWKS_URI" | jq -c --arg kid "$kid" --arg alg "$alg" \
+      '[.keys[] | select(($kid == "" or .kid == $kid) and (.use // "sig") == "sig" and (.alg // $alg) == $alg)][0] // empty')
+    if [ -z "$jwk" ]; then
+      echo "Error: no key found in $JWKS_URI for kid '$kid' and alg $alg" >&2
+      rm -rf "$tmp"; exit 1
+    fi
+    jwk_to_pem "$jwk" > "$tmp/pub.pem" || { rm -rf "$tmp"; exit 1; }
+    case "$alg" in
+      RS256|RS384|RS512)
+        openssl dgst -sha${alg:2} -verify "$tmp/pub.pem" -signature "$tmp/sig" "$tmp/data" >/dev/null 2>&1 && sig_ok=true ;;
+      PS256|PS384|PS512)
+        openssl dgst -sha${alg:2} -verify "$tmp/pub.pem" -signature "$tmp/sig" \
+          -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest "$tmp/data" >/dev/null 2>&1 && sig_ok=true ;;
+      ES256|ES384|ES512)
+        # raw r||s to DER
+        local raw half
+        raw=$(xxd -p < "$tmp/sig" | tr -d '\n')
+        half=$(( ${#raw} / 2 ))
+        der_tlv 30 "$(der_uint "${raw:0:$half}")$(der_uint "${raw:$half}")" | xxd -r -p > "$tmp/sig.der"
+        openssl dgst -sha${alg:2} -verify "$tmp/pub.pem" -signature "$tmp/sig.der" "$tmp/data" >/dev/null 2>&1 && sig_ok=true ;;
+      EdDSA|Ed25519)
+        openssl pkeyutl -verify -pubin -inkey "$tmp/pub.pem" -rawin -in "$tmp/data" -sigfile "$tmp/sig" >/dev/null 2>&1 && sig_ok=true ;;
+      *)
+        echo "Error: unsupported algorithm $alg" >&2; rm -rf "$tmp"; exit 1 ;;
+    esac
+  fi
+  rm -rf "$tmp"
+
+  local result
+  result=$(jq -n --argjson p "$payload" --argjson sig $sig_ok --arg alg "$alg" --arg kid "$kid" \
+    --arg iss "$ISSUER" --argjson now "$(date +%s)" '
+    {
+      signature: (if $sig then "valid" else "invalid" end),
+      alg: $alg,
+      kid: (if $kid == "" then null else $kid end),
+      issuer: (if $iss == "" then "unchecked" elif $p.iss == $iss then "valid" else "invalid (\($p.iss))" end),
+      expired: (if $p.exp then $p.exp < $now else null end),
+      expires_in: (if $p.exp then $p.exp - $now else null end),
+      not_yet_valid: (if $p.nbf then $p.nbf > $now else false end)
+    }
+    | .valid = (.signature == "valid" and .expired != true and .not_yet_valid == false
+                and (.issuer | startswith("invalid") | not))')
+  echo "$result" | jq $FIELD -r
+  [ "$(echo "$result" | jq .valid)" == true ]
+}
+
 function gen_pkce_codes() {
   echo "Generating PKCE Verifier"
   VERIFIER=$(LC_CTYPE=C && LANG=C && cat /dev/urandom | tr -dc 'a-zA-Z0-9' | fold -w 50 | head -n 1)
@@ -524,7 +648,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri "
 
 
 
@@ -551,6 +675,8 @@ echo "    device_code"
 echo "    poll_token"
 echo "    dpop_proof"
 echo "    dpop_jkt"
+echo "    decode_token"
+echo "    verify_token"
 echo ""
 echo " --field : filter for JQ"
 echo " --redirect-http-port : open a port and listen for a redirect"
@@ -565,6 +691,7 @@ echo " --client-key FILE: RSA or EC private key for private_key_jwt"
 echo " --client-key-id KID: kid header of the client assertion"
 echo " --client-assertion-alg ALG: signature algorithm of the client assertion (default: HS256, or from the key)"
 echo " --client-assertion-aud AUD: audience of the client assertion (default: token endpoint)"
+echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
 echo " --enable-dpop: bind tokens to a key with DPoP proofs (RFC 9449)"
 echo " --dpop-key FILE: EC P-256 private key for DPoP, generated if missing (default: ./dpop-key.pem)"
 echo " --dpop-nonce NONCE: server provided nonce to put in the DPoP proof"
@@ -704,6 +831,12 @@ while (( "$#" )); do
     --cacert)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CACERT=$2
+        shift 2
+      fi
+      ;;
+    --jwks-uri)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        JWKS_URI=$2
         shift 2
       fi
       ;;
@@ -1169,6 +1302,28 @@ case "$OPERATION" in
   dpop_jkt)
     dpop_init_key
     echo "$DPOP_JKT"
+    ;;
+  decode_token)
+    if [ -z "$TOKEN" ] && [ -z "$ACCESS_TOKEN" ]; then
+      echo "Error: --token is missing" >&2
+      exit 1
+    fi
+    decode_token
+    ;;
+  verify_token)
+    if [ -z "$TOKEN" ] && [ -z "$ACCESS_TOKEN" ]; then
+      echo "Error: --token is missing" >&2
+      exit 1
+    fi
+    if [ -n "$OPENID_ENDPOINT" ]; then
+      [ -z "$JWKS_URI" ] && JWKS_URI=$(discover jwks_uri)
+      [ -z "$ISSUER" ] && ISSUER=$(discover issuer)
+    fi
+    if [ -z "$JWKS_URI" ] && [ -z "$CLIENT_SECRET" ]; then
+      echo "Error: --jwks-uri is missing, you can also use --openid-endpoint (or --client-secret for HS256)" >&2
+      exit 1
+    fi
+    verify_token
     ;;
     *)
     echo "unsupported operation"

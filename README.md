@@ -24,6 +24,7 @@ Supported operations are :
 - client authentication : client_secret_post, client_secret_basic, client_secret_jwt, private_key_jwt (RFC 7523)
 - mutual TLS client authentication and certificate-bound tokens (RFC 8705)
 - user infos
+- decode and verify a JWT (signature with the server keys, exp, nbf, iss)
 - device code
 - poll token
 
@@ -396,6 +397,34 @@ Get all user informations
 --openid-endpoint OR --userinfo-endpoint
 
 --access-token
+
+### decode_token
+
+Decode a JWT (access_token, id_token, logout token...) and print its header and payload. Nothing is verified. For an encrypted token (JWE), only the header is shown.
+
+--token (or --access-token)
+
+```
+./oidc-client.sh --operation decode_token --token $AT --field .payload.exp
+```
+
+### verify_token
+
+Verify the signature of a JWT with the keys published by the server (`jwks_uri`), then `exp`, `nbf` and `iss`. Prints a JSON report, the exit code is 1 if the token is not valid.
+
+Supported algorithms : RS256/384/512, PS256/384/512, ES256/384/512, EdDSA (Ed25519), and HS256/384/512 with --client-secret. The key is chosen with the `kid` of the token, from its `x5c` certificate or its RSA/EC/OKP parameters.
+
+--token (or --access-token)
+
+--openid-endpoint OR --jwks-uri
+
+--issuer (optionnal, read from the discovery document with --openid-endpoint)
+
+--client-secret (for HS* tokens)
+
+```
+./oidc-client.sh --operation verify_token --openid-endpoint $OIDC --token $AT
+```
 
 ### device_code
 
