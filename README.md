@@ -19,6 +19,7 @@ Supported operations are :
 - end session
 - RP-initiated logout (OpenID Connect)
 - dynamic client registration and management (RFC 7591, RFC 7592)
+- resource indicators (RFC 8707) and rich authorization requests (RFC 9396)
 - token introspection
 - token revocation (RFC 7009)
 - pushed authorization request / PAR (RFC 9126)
@@ -104,6 +105,22 @@ Feel free to test it with a realm you can get at [https://realms.please-open.it]
 ## Filter
 
 Each operation output some formatted JSON code. By using --field argument, you can filter the output with JQ [grammar](https://jqplay.org/).
+
+## Resource indicators and rich authorization requests
+
+[https://datatracker.ietf.org/doc/html/rfc8707](https://datatracker.ietf.org/doc/html/rfc8707) and [https://datatracker.ietf.org/doc/html/rfc9396](https://datatracker.ietf.org/doc/html/rfc9396)
+
+These parameters are added to the authorization request (in the URL, or in the PAR request with `--enable-par`), to the device authorization request and to every token request (client_credentials, resource_owner_password_grant, refresh_token, jwt_bearer, token_exchange, auth_code, poll_token).
+
+--resource URI (can be repeated) : the protected resource(s) the token is for
+
+--authorization-details JSON or @FILE : a JSON array of authorization details objects
+
+```
+./oidc-client.sh --operation client_credentials --openid-endpoint $OIDC --client-id $ID --client-secret $SECRET \
+  --resource https://api.example.com \
+  --authorization-details '[{"type":"payment_initiation","instructedAmount":{"currency":"EUR","amount":"12.50"}}]'
+```
 
 ## Client authentication
 

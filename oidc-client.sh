@@ -233,7 +233,7 @@ function client_credentials {
       "${CLIENT_AUTH[@]}" \
       --data grant_type=client_credentials
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 # token_type_urn TYPE : RFC 8693 token type identifier, from a short name
@@ -265,7 +265,7 @@ function token_exchange {
     [ -n "$ISSUER" ] && args+=(--data-urlencode "subject_issuer=$ISSUER")
     [ -n "$REQUESTED_SUBJECT" ] && args+=(--data-urlencode "requested_subject=$REQUESTED_SUBJECT")
     [ -n "$REQUESTED_ISSUER" ] && args+=(--data-urlencode "requested_issuer=$REQUESTED_ISSUER")
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 function resource_owner_password_grant {
@@ -278,7 +278,7 @@ function resource_owner_password_grant {
       --data scope=$SCOPE \
       --data grant_type=password
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 function jwt_bearer {
@@ -290,7 +290,7 @@ function jwt_bearer {
       --data-urlencode assertion=$ASSERTION \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer"
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 function refresh_token {
@@ -301,7 +301,7 @@ function refresh_token {
       --data refresh_token=$REFRESH_TOKEN \
       --data grant_type=refresh_token
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 function token_introspect {
@@ -345,7 +345,7 @@ function device_code_request {
       "${CLIENT_AUTH[@]}"
   )
   [ -n "$SCOPE" ] && args+=(--data-urlencode "scope=$SCOPE")
-  curl -sS "${args[@]}"
+  curl -sS "${args[@]}" "${RESOURCE_ARGS[@]}"
 }
 
 function device_code {
@@ -360,7 +360,7 @@ function poll_token_request {
       --data-urlencode device_code=$DEVICE_CODE \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code"
     )
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}"
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}"
 }
 
 # poll_loop INTERVAL EXPIRES_IN : poll the token endpoint until the user has
@@ -476,6 +476,7 @@ function pushed_authorization_request {
   [[ "$ADD_STATE" == 'true' ]] && par_args+=(--data state="$STATE")
   [[ "$ADD_NONCE" == 'true' ]] && par_args+=(--data nonce="$NONCE")
   [[ "$PKCE" == 'true' ]] && par_args+=(--data code_challenge_method=S256 --data code_challenge="$CHALLENGE")
+  par_args+=("${RESOURCE_ARGS[@]}")
   # with --enable-dpop, oidc_curl adds a DPoP proof : the code will be bound to the key
   REQUEST_URI=$(oidc_curl POST "$PAR_ENDPOINT" "" "${par_args[@]}" | jq .request_uri -r)
 }
@@ -496,6 +497,8 @@ function authorization_code_grant {
     [[ "$ADD_STATE" == 'true' ]] && params="$params&state=$STATE"
     [[ "$ADD_NONCE" == 'true' ]] && params="$params&nonce=$NONCE"
     [[ "$PKCE" == 'true' ]] && params="$params&code_challenge_method=S256&code_challenge=$CHALLENGE"
+    for res in "${RESOURCES[@]}"; do params="$params&resource=$(urlencode "$res")"; done
+    [ -n "$AUTHORIZATION_DETAILS" ] && params="$params&authorization_details=$(urlencode "$AUTHORIZATION_DETAILS")"
     # RFC 9449 section 10 : bind the authorization code to the DPoP key
     [[ "$DPOP" == 'true' ]] && params="$params&dpop_jkt=$DPOP_JKT"
   fi
@@ -559,7 +562,7 @@ function auth_code {
     [[ "$ADD_STATE" == 'true' ]] && args+=(--data state="$STATE")
     [[ "$ADD_NONCE" == 'true' ]] && args+=(--data nonce="$NONCE")
     [[ "$PKCE" == 'true' ]] && args+=(--data code_verifier="$VERIFIER")
-    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" "${RESOURCE_ARGS[@]}" | jq $FIELD -r
 }
 
 function end_session {
@@ -795,7 +798,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer --id-token --post-logout-redirect-uri --logout-hint --registration-endpoint --client-metadata --client-name --initial-access-token --registration-client-uri --registration-access-token "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer --id-token --post-logout-redirect-uri --logout-hint --registration-endpoint --client-metadata --client-name --initial-access-token --registration-client-uri --registration-access-token --resource --authorization-details "
 
 
 
@@ -856,6 +859,8 @@ echo " --client-metadata JSON|@FILE: client metadata for register_client / updat
 echo " --client-name NAME: client_name metadata"
 echo " --initial-access-token TOKEN: to register a client, if the server requires it"
 echo " --registration-client-uri / --registration-access-token: returned by register_client, to read, update or delete the client"
+echo " --resource URI: resource indicator (RFC 8707) for authorization and token requests, can be repeated"
+echo " --authorization-details JSON|@FILE: rich authorization request (RFC 9396), a JSON array"
 echo " --wait: with poll_token, poll until the user has logged in"
 echo " --interval SECONDS: polling interval for poll_token --wait (default: 5)"
 echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
@@ -1103,6 +1108,18 @@ while (( "$#" )); do
         shift 2
       fi
       ;;
+    --resource)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        RESOURCES+=("$2")
+        shift 2
+      fi
+      ;;
+    --authorization-details)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        AUTHORIZATION_DETAILS=$2
+        shift 2
+      fi
+      ;;
     --wait)
       WAIT=true
       shift
@@ -1290,6 +1307,19 @@ done
 [ -n "$CLIENT_CERT" ] && CURL_TLS+=(--cert "$CLIENT_CERT")
 [ -n "$CLIENT_CERT_KEY" ] && CURL_TLS+=(--key "$CLIENT_CERT_KEY")
 [ -n "$CACERT" ] && CURL_TLS+=(--cacert "$CACERT")
+
+# resource indicators (RFC 8707) and rich authorization requests (RFC 9396),
+# added to the authorization request and to the token requests
+RESOURCE_ARGS=()
+for res in "${RESOURCES[@]}"; do RESOURCE_ARGS+=(--data-urlencode "resource=$res"); done
+if [ -n "$AUTHORIZATION_DETAILS" ]; then
+  [ "${AUTHORIZATION_DETAILS:0:1}" == "@" ] && AUTHORIZATION_DETAILS=$(cat "${AUTHORIZATION_DETAILS:1}")
+  AUTHORIZATION_DETAILS=$(echo "$AUTHORIZATION_DETAILS" | jq -c 'if type == "array" then . else error("not an array") end' 2>/dev/null) || {
+    echo "Error: --authorization-details must be a JSON array" >&2
+    exit 1
+  }
+  RESOURCE_ARGS+=(--data-urlencode "authorization_details=$AUTHORIZATION_DETAILS")
+fi
 
 [[ "$DPOP" == 'true' ]] && dpop_init_key
 
