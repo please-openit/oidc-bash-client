@@ -22,6 +22,7 @@ Supported operations are :
 - pushed authorization request / PAR (RFC 9126)
 - DPoP, sender-constrained tokens (RFC 9449)
 - client authentication : client_secret_post, client_secret_basic, client_secret_jwt, private_key_jwt (RFC 7523)
+- mutual TLS client authentication and certificate-bound tokens (RFC 8705)
 - user infos
 - device code
 - poll token
@@ -127,6 +128,28 @@ By default, `client_id` and `client_secret` are sent in the request body (`clien
 ```
 
 On Keycloak, choose "Signed JWT" (private_key_jwt) or "Signed JWT with client secret" (client_secret_jwt) in the client credentials tab, and import the public key or certificate.
+
+## Mutual TLS (RFC 8705)
+
+[https://datatracker.ietf.org/doc/html/rfc8705](https://datatracker.ietf.org/doc/html/rfc8705)
+
+All requests can be sent with a client certificate. The server can use it to authenticate the client (`tls_client_auth` with a CA-issued certificate, `self_signed_tls_client_auth` with a registered self-signed certificate), and to bind tokens to the certificate (an alternative to DPoP).
+
+--client-cert FILE : client certificate (PEM)
+
+--client-cert-key FILE : client certificate private key (PEM)
+
+--cacert FILE (optionnal) : CA certificate to verify the server
+
+--client-auth tls_client_auth or self_signed_tls_client_auth : only `client_id` is sent, the certificate authenticates the client. The certificate can also be combined with any other `--client-auth` method, just for certificate-bound tokens.
+
+With a client certificate, endpoints are read from `mtls_endpoint_aliases` in the discovery document when the server publishes them.
+
+```
+./oidc-client.sh --operation client_credentials --openid-endpoint $OIDC --client-id $ID --client-auth tls_client_auth --client-cert ./client.pem --client-cert-key ./client.key
+```
+
+On Keycloak, choose "X509 Certificate" as client authenticator, and enable "OAuth 2.0 Mutual TLS Certificate Bound Access Tokens" in the client advanced settings. Keycloak must be configured to request client certificates.
 
 ## DPoP (RFC 9449)
 

@@ -4,6 +4,25 @@ HTTP_PORT=8080
 DPOP_KEY=./dpop-key.pem
 
 # ---------------------------------------------------------------------------
+# HTTP helpers
+# ---------------------------------------------------------------------------
+
+# Every HTTP call goes through curl with the TLS options : client certificate
+# for mTLS (RFC 8705) and custom CA, given with --client-cert, --client-cert-key, --cacert
+CURL_TLS=()
+function curl {
+  command curl "${CURL_TLS[@]}" "$@"
+}
+
+# discover FIELD : read an endpoint from the discovery document. With a client
+# certificate, the mTLS endpoint alias is preferred (RFC 8705 section 5).
+function discover {
+  local filter=".$1"
+  [ -n "$CLIENT_CERT" ] && filter=".mtls_endpoint_aliases.$1 // .$1"
+  curl -sS $OPENID_ENDPOINT | jq -r "$filter"
+}
+
+# ---------------------------------------------------------------------------
 # JWT / JWS helpers
 # ---------------------------------------------------------------------------
 
@@ -92,7 +111,7 @@ function client_auth_args {
       ;;
     client_secret_jwt|private_key_jwt)
       if [ -z "$CLIENT_ASSERTION_AUD" ] && [ -z "$TOKEN_ENDPOINT" ] && [ -n "$OPENID_ENDPOINT" ]; then
-        TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+        TOKEN_ENDPOINT=$(discover token_endpoint)
       fi
       # RFC 7523 : the token endpoint URL identifies the authorization server
       aud=${CLIENT_ASSERTION_AUD:-${TOKEN_ENDPOINT:-$1}}
@@ -110,6 +129,11 @@ function client_auth_args {
         --data-urlencode "client_assertion=$assertion")
       ;;
     none)
+      CLIENT_AUTH=(--data-urlencode "client_id=$CLIENT_ID")
+      ;;
+    tls_client_auth|self_signed_tls_client_auth)
+      # RFC 8705 : the client is authenticated by its TLS certificate
+      [ -z "$CLIENT_CERT" ] && { echo "Error: --client-cert is missing" >&2; exit 1; }
       CLIENT_AUTH=(--data-urlencode "client_id=$CLIENT_ID")
       ;;
     *)
@@ -500,7 +524,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert "
 
 
 
@@ -534,7 +558,9 @@ echo " --random-redirect-http-port : open a random port and listen for a redirec
 echo " --enable-pkce: to use PKCE authorization code flow"
 echo " --enable-par: to push the authorization request (RFC 9126) before authorization_code_grant"
 echo " --client-auth METHOD: client authentication, client_secret_post (default), client_secret_basic,"
-echo "     client_secret_jwt, private_key_jwt or none (public client)"
+echo "     client_secret_jwt, private_key_jwt, tls_client_auth, self_signed_tls_client_auth or none (public client)"
+echo " --client-cert FILE / --client-cert-key FILE: client certificate and key for mutual TLS (RFC 8705)"
+echo " --cacert FILE: CA certificate to verify the server"
 echo " --client-key FILE: RSA or EC private key for private_key_jwt"
 echo " --client-key-id KID: kid header of the client assertion"
 echo " --client-assertion-alg ALG: signature algorithm of the client assertion (default: HS256, or from the key)"
@@ -660,6 +686,24 @@ while (( "$#" )); do
     --client-assertion-aud)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_ASSERTION_AUD=$2
+        shift 2
+      fi
+      ;;
+    --client-cert)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_CERT=$2
+        shift 2
+      fi
+      ;;
+    --client-cert-key)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_CERT_KEY=$2
+        shift 2
+      fi
+      ;;
+    --cacert)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CACERT=$2
         shift 2
       fi
       ;;
@@ -831,6 +875,10 @@ while (( "$#" )); do
 done
 
 
+[ -n "$CLIENT_CERT" ] && CURL_TLS+=(--cert "$CLIENT_CERT")
+[ -n "$CLIENT_CERT_KEY" ] && CURL_TLS+=(--key "$CLIENT_CERT_KEY")
+[ -n "$CACERT" ] && CURL_TLS+=(--cacert "$CACERT")
+
 [[ "$DPOP" == 'true' ]] && dpop_init_key
 
 case "$OPERATION" in
@@ -852,7 +900,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     client_credentials
     ;;
@@ -870,7 +918,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     resource_owner_password_grant
     ;;
@@ -892,7 +940,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$END_SESSION_ENDPOINT" ]; then
-      END_SESSION_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .end_session_endpoint -r)
+      END_SESSION_ENDPOINT=$(discover end_session_endpoint)
     fi
     end_session
     ;;
@@ -910,7 +958,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     refresh_token
     ;;
@@ -928,7 +976,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     jwt_bearer
     ;;
@@ -950,7 +998,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     token_exchange
     ;;
@@ -968,7 +1016,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$AUTHORIZATION_ENDPOINT" ]; then
-      AUTHORIZATION_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .authorization_endpoint -r)
+      AUTHORIZATION_ENDPOINT=$(discover authorization_endpoint)
     fi
     implicit_grant
     ;;
@@ -986,13 +1034,13 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$AUTHORIZATION_ENDPOINT" ]; then
-      AUTHORIZATION_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .authorization_endpoint -r)
+      AUTHORIZATION_ENDPOINT=$(discover authorization_endpoint)
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     if [ ! -z "$PAR" ] && [ -z "$PAR_ENDPOINT" ]; then
-      PAR_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .pushed_authorization_request_endpoint -r)
+      PAR_ENDPOINT=$(discover pushed_authorization_request_endpoint)
     fi
     authorization_code_grant
     ;;
@@ -1014,7 +1062,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     auth_code
     ;;
@@ -1032,7 +1080,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_INTROSPECTION_ENDPOINT" ]; then
-      TOKEN_INTROSPECTION_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .introspection_endpoint -r)
+      TOKEN_INTROSPECTION_ENDPOINT=$(discover introspection_endpoint)
     fi
     token_introspect
     ;;
@@ -1050,7 +1098,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$REVOCATION_ENDPOINT" ]; then
-      REVOCATION_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .revocation_endpoint -r)
+      REVOCATION_ENDPOINT=$(discover revocation_endpoint)
     fi
     revoke
     ;;
@@ -1065,7 +1113,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$USERINFO_ENDPOINT" ]; then
-      USERINFO_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .userinfo_endpoint -r)
+      USERINFO_ENDPOINT=$(discover userinfo_endpoint)
     fi
     user_info
     ;;
@@ -1083,7 +1131,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$DEVICE_ENDPOINT" ]; then
-      DEVICE_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .device_authorization_endpoint -r)
+      DEVICE_ENDPOINT=$(discover device_authorization_endpoint)
     fi
     device_code
     ;;
@@ -1105,7 +1153,7 @@ case "$OPERATION" in
       exit 1
     fi
     if [ -z "$TOKEN_ENDPOINT" ]; then
-      TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
+      TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     poll_token
     ;;
