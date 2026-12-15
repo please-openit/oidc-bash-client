@@ -600,6 +600,56 @@ function rp_initiated_logout {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Dynamic client registration (RFC 7591) and management (RFC 7592)
+# ---------------------------------------------------------------------------
+
+# client_metadata : JSON metadata from --client-metadata (JSON or @file),
+# completed with --client-name, --redirect-uri, --scope, --client-auth, --client-id
+function client_metadata {
+  local base='{}'
+  if [ -n "$CLIENT_METADATA" ]; then
+    if [ "${CLIENT_METADATA:0:1}" == "@" ]; then base=$(cat "${CLIENT_METADATA:1}"); else base=$CLIENT_METADATA; fi
+  fi
+  echo "$base" | jq -c --arg name "$CLIENT_NAME" --arg uri "$REDIRECT_URI" --arg scope "$SCOPE" \
+    --arg auth "$CLIENT_AUTH_METHOD" --arg id "$CLIENT_ID" '.
+    + (if $name != "" then {client_name:$name} else {} end)
+    + (if $uri != "" then {redirect_uris:[$uri]} else {} end)
+    + (if $scope != "" then {scope:$scope} else {} end)
+    + (if $auth != "" then {token_endpoint_auth_method:$auth} else {} end)
+    + (if $id != "" then {client_id:$id} else {} end)'
+}
+
+function register_client {
+  args=(--request POST --url "$REGISTRATION_ENDPOINT" \
+    --header 'Accept: application/json' \
+    --header 'Content-Type: application/json' \
+    --data "$(client_metadata)"
+  )
+  [ -n "$INITIAL_ACCESS_TOKEN" ] && args+=(--header "Authorization: Bearer $INITIAL_ACCESS_TOKEN")
+  curl -sS "${args[@]}" | jq $FIELD -r
+}
+
+# client_registration METHOD : read (GET), update (PUT) or delete (DELETE) a registered client
+function client_registration {
+  local method=$1 resp code
+  args=(--request "$method" --url "$REGISTRATION_CLIENT_URI" \
+    --header 'Accept: application/json' \
+    --header "Authorization: Bearer $REGISTRATION_ACCESS_TOKEN"
+  )
+  [ "$method" == PUT ] && args+=(--header 'Content-Type: application/json' --data "$(client_metadata)")
+  if [ "$method" == DELETE ]; then
+    # RFC 7592 : 204 No Content when the client is deleted
+    resp=$(curl -sS -w '\n%{http_code}' "${args[@]}")
+    code=$(echo "$resp" | tail -1)
+    [ "$code" == 204 ] && { echo "-- client deleted" >&2; return; }
+    echo "$resp" | sed '$d'
+    echo "Error: HTTP $code" >&2
+    return 1
+  fi
+  curl -sS "${args[@]}" | jq $FIELD -r
+}
+
 function dpop_proof_operation {
     dpop_proof "$HTM" "$HTU" "$ACCESS_TOKEN"
 }
@@ -745,7 +795,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer --id-token --post-logout-redirect-uri --logout-hint "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu --client-auth --client-key --client-key-id --client-assertion-alg --client-assertion-aud --client-cert --client-cert-key --cacert --jwks-uri --wait --interval --subject-token --subject-token-type --requested-token-type --audience --actor-token --actor-token-type --requested-subject --requested-issuer --id-token --post-logout-redirect-uri --logout-hint --registration-endpoint --client-metadata --client-name --initial-access-token --registration-client-uri --registration-access-token "
 
 
 
@@ -760,6 +810,10 @@ echo "    client_credentials"
 echo "    resource_owner_password_grant"
 echo "    end_session"
 echo "    rp_initiated_logout"
+echo "    register_client"
+echo "    get_client_registration"
+echo "    update_client_registration"
+echo "    delete_client_registration"
 echo "    refresh_token"
 echo "    jwt_bearer"
 echo "    token_exchange"
@@ -798,6 +852,10 @@ echo " --actor-token / --actor-token-type: delegation, for token_exchange"
 echo " --requested-subject USER: impersonation with token_exchange (Keycloak)"
 echo " --requested-issuer IDP: get a token from an identity provider with token_exchange (Keycloak)"
 echo " --id-token / --post-logout-redirect-uri / --logout-hint: for rp_initiated_logout"
+echo " --client-metadata JSON|@FILE: client metadata for register_client / update_client_registration"
+echo " --client-name NAME: client_name metadata"
+echo " --initial-access-token TOKEN: to register a client, if the server requires it"
+echo " --registration-client-uri / --registration-access-token: returned by register_client, to read, update or delete the client"
 echo " --wait: with poll_token, poll until the user has logged in"
 echo " --interval SECONDS: polling interval for poll_token --wait (default: 5)"
 echo " --jwks-uri: keys of the server for verify_token (default: jwks_uri of the discovery document)"
@@ -1006,6 +1064,42 @@ while (( "$#" )); do
     --logout-hint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         LOGOUT_HINT=$2
+        shift 2
+      fi
+      ;;
+    --registration-endpoint)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REGISTRATION_ENDPOINT=$2
+        shift 2
+      fi
+      ;;
+    --client-metadata)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_METADATA=$2
+        shift 2
+      fi
+      ;;
+    --client-name)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        CLIENT_NAME=$2
+        shift 2
+      fi
+      ;;
+    --initial-access-token)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        INITIAL_ACCESS_TOKEN=$2
+        shift 2
+      fi
+      ;;
+    --registration-client-uri)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REGISTRATION_CLIENT_URI=$2
+        shift 2
+      fi
+      ;;
+    --registration-access-token)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        REGISTRATION_ACCESS_TOKEN=$2
         shift 2
       fi
       ;;
@@ -1239,6 +1333,25 @@ case "$OPERATION" in
       TOKEN_ENDPOINT=$(discover token_endpoint)
     fi
     resource_owner_password_grant
+    ;;
+  register_client)
+    if [ -z "$OPENID_ENDPOINT" ] && [ -z "$REGISTRATION_ENDPOINT" ]; then
+      echo "Error: --registration-endpoint is missing, you can also use --openid-endpoint" >&2
+      exit 1
+    fi
+    [ -z "$REGISTRATION_ENDPOINT" ] && REGISTRATION_ENDPOINT=$(discover registration_endpoint)
+    register_client
+    ;;
+  get_client_registration|update_client_registration|delete_client_registration)
+    if [ -z "$REGISTRATION_CLIENT_URI" ] || [ -z "$REGISTRATION_ACCESS_TOKEN" ]; then
+      echo "Error: --registration-client-uri or --registration-access-token is missing" >&2
+      exit 1
+    fi
+    case "$OPERATION" in
+      get_*) client_registration GET ;;
+      update_*) client_registration PUT ;;
+      delete_*) client_registration DELETE ;;
+    esac
     ;;
   rp_initiated_logout)
     if [ -z "$OPENID_ENDPOINT" ] && [ -z "$END_SESSION_ENDPOINT" ]; then

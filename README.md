@@ -18,6 +18,7 @@ Supported operations are :
 - refresh token
 - end session
 - RP-initiated logout (OpenID Connect)
+- dynamic client registration and management (RFC 7591, RFC 7592)
 - token introspection
 - token revocation (RFC 7009)
 - pushed authorization request / PAR (RFC 9126)
@@ -443,6 +444,36 @@ Get all user informations
 --openid-endpoint OR --userinfo-endpoint
 
 --access-token
+
+### register_client
+
+[https://datatracker.ietf.org/doc/html/rfc7591](https://datatracker.ietf.org/doc/html/rfc7591)
+
+Register a new client (dynamic client registration). The response contains the `client_id`, the `client_secret` if any, and the `registration_client_uri` and `registration_access_token` used to manage the client afterwards.
+
+--openid-endpoint OR --registration-endpoint
+
+--client-metadata JSON or @FILE (optionnal) : client metadata (redirect_uris, grant_types, jwks...)
+
+--client-name, --redirect-uri, --scope, --client-auth (optionnal) : added to the metadata (client_name, redirect_uris, scope, token_endpoint_auth_method)
+
+--initial-access-token (optionnal) : required by most servers, on Keycloak create one in Clients > Initial access token
+
+```
+./oidc-client.sh --operation register_client --openid-endpoint $OIDC --initial-access-token $IAT --client-name "my cli" --redirect-uri http://localhost:8080
+```
+
+### get_client_registration, update_client_registration, delete_client_registration
+
+[https://datatracker.ietf.org/doc/html/rfc7592](https://datatracker.ietf.org/doc/html/rfc7592)
+
+Read, update (the whole metadata is replaced) or delete a client registered with register_client.
+
+--registration-client-uri
+
+--registration-access-token
+
+--client-id, --client-metadata, --client-name, --redirect-uri, --scope, --client-auth (for update_client_registration)
 
 ### decode_token
 
