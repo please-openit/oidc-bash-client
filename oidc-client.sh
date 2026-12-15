@@ -893,30 +893,45 @@ while (( "$#" )); do
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         OPENID_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --authorization-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         AUTHORIZATION_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --token-introspection-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         TOKEN_INTROSPECTION_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --revocation-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REVOCATION_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --pushed-authorization-request-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         PAR_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --enable-par)
@@ -927,12 +942,18 @@ while (( "$#" )); do
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         DEVICE_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --userinfo-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         USERINFO_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --redirect-http-port)
@@ -940,6 +961,9 @@ while (( "$#" )); do
         HTTP_PORT=$2
         REDIRECT_URI=http://localhost:$HTTP_PORT
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --random-redirect-http-port)
@@ -962,162 +986,243 @@ while (( "$#" )); do
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_AUTH_METHOD=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-key)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_KEY=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-key-id)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_KEY_ID=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-assertion-alg)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_ASSERTION_ALG=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-assertion-aud)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_ASSERTION_AUD=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-cert)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_CERT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-cert-key)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_CERT_KEY=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --cacert)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CACERT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --subject-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         SUBJECT_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --subject-token-type)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         SUBJECT_TOKEN_TYPE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --requested-token-type)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REQUESTED_TOKEN_TYPE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --audience)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         AUDIENCES+=("$2")
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --actor-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ACTOR_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --actor-token-type)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ACTOR_TOKEN_TYPE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --requested-subject)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REQUESTED_SUBJECT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --requested-issuer)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REQUESTED_ISSUER=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --id-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ID_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --post-logout-redirect-uri)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         POST_LOGOUT_REDIRECT_URI=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --logout-hint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         LOGOUT_HINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --registration-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REGISTRATION_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-metadata)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_METADATA=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-name)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_NAME=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --initial-access-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         INITIAL_ACCESS_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --registration-client-uri)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REGISTRATION_CLIENT_URI=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --registration-access-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REGISTRATION_ACCESS_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --resource)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         RESOURCES+=("$2")
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --authorization-details)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         AUTHORIZATION_DETAILS=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --wait)
@@ -1128,12 +1233,18 @@ while (( "$#" )); do
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         INTERVAL=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --jwks-uri)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         JWKS_URI=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --enable-dpop)
@@ -1144,132 +1255,198 @@ while (( "$#" )); do
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         DPOP_KEY=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --dpop-nonce)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         DPOP_NONCE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --htm)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         HTM=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --htu)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         HTU=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --token-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         TOKEN_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-id)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_ID=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --client-secret)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         CLIENT_SECRET=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --username)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         USERNAME=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --password)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         PASSWORD=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --scope)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         SCOPE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --access-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ACCESS_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --refresh-token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REFRESH_TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --end-session-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         END_SESSION_ENDPOINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --issuer)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ISSUER=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --assertion)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ASSERTION=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --token)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         TOKEN=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --token-type-hint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         TOKEN_TYPE_HINT=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --redirect-uri)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         REDIRECT_URI=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --authorization-code)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         AUTHORIZATION_CODE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --device-code)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         DEVICE_CODE=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --acr)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         ACR=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --field)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
         FIELD=$2
         shift 2
+      else
+        echo "Error: Argument for $1 is missing" >&2
+        exit 1
       fi
       ;;
     --state)
