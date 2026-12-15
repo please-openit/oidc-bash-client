@@ -277,7 +277,7 @@ function end_session {
     curl -sS --request POST --url $END_SESSION_ENDPOINT \
       --header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --header 'Authorization: Bearer $ACCESS_TOKEN' \
+      --header "Authorization: Bearer $ACCESS_TOKEN" \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data refresh_token=$REFRESH_TOKEN \
