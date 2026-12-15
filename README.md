@@ -20,6 +20,7 @@ Supported operations are :
 - token introspection
 - token revocation (RFC 7009)
 - pushed authorization request / PAR (RFC 9126)
+- DPoP, sender-constrained tokens (RFC 9449)
 - user infos
 - device code
 - poll token
@@ -28,7 +29,7 @@ Use it as a guide for oauth2/openid connect discovery or in any testing/integrat
 
 ## Install
 
-You need curl, jq and netcat installed.
+You need curl, jq and netcat installed (and openssl for DPoP).
 
 Note : on Debian, install netcat-openbsd version
 
@@ -97,6 +98,52 @@ Feel free to test it with a realm you can get at [https://realms.please-open.it]
 ## Filter
 
 Each operation output some formatted JSON code. By using --field argument, you can filter the output with JQ [grammar](https://jqplay.org/).
+
+## DPoP (RFC 9449)
+
+[https://datatracker.ietf.org/doc/html/rfc9449](https://datatracker.ietf.org/doc/html/rfc9449)
+
+DPoP binds tokens to a key owned by the client : a stolen access_token or refresh_token is useless without the private key. Each request carries a `DPoP` header, a JWT (ES256) signed with this key, containing the HTTP method (`htm`), the URL (`htu`) and, for a protected resource, the hash of the access token (`ath`).
+
+Add `--enable-dpop` to any of these operations : client_credentials, resource_owner_password_grant, refresh_token, jwt_bearer, token_exchange, authorization_code_grant (with or without `--enable-par`), auth_code, poll_token, user_info, end_session.
+
+--enable-dpop
+
+--dpop-key FILE (optionnal, default `./dpop-key.pem`) : EC P-256 private key. Generated if the file does not exist. The script is stateless, so **reuse the same key** for every call made with a given token (refresh, user_info...).
+
+--dpop-nonce NONCE (optionnal) : if the server answers `use_dpop_nonce` with a `DPoP-Nonce` header, the script automatically retries once with this nonce (and prints it on stderr).
+
+With `authorization_code_grant`, the code is bound to the key : with a `dpop_jkt` parameter in the authorization URL, or with a DPoP proof on the PAR request when `--enable-par` is used. For `user_info` and `end_session`, the `Authorization` header uses the `DPoP` scheme instead of `Bearer`.
+
+```
+./oidc-client.sh --operation client_credentials --openid-endpoint $OIDC --client-id $ID --client-secret $SECRET --enable-dpop --dpop-key ./my-key.pem
+```
+
+On Keycloak, enable "Require DPoP bound tokens" in the client advanced settings (available in recent Keycloak versions).
+
+### dpop_proof
+
+Print a DPoP proof, to call any API with curl :
+
+--htu (URL of the request, query and fragment are removed)
+
+--htm (optionnal, default GET)
+
+--access-token (optionnal, adds the `ath` claim)
+
+--dpop-key, --dpop-nonce
+
+```
+curl -H "Authorization: DPoP $AT" \
+     -H "DPoP: $(./oidc-client.sh --operation dpop_proof --htm GET --htu https://api.example.com/me --access-token $AT --dpop-key ./my-key.pem)" \
+     https://api.example.com/me
+```
+
+### dpop_jkt
+
+Print the JWK thumbprint (RFC 7638) of the DPoP key. It must match the `cnf.jkt` claim of a DPoP bound token (see token_introspect).
+
+--dpop-key
 
 ## Operations
 

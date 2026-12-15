@@ -1,72 +1,158 @@
 #!/bin/bash
 
 HTTP_PORT=8080
+DPOP_KEY=./dpop-key.pem
+
+# ---------------------------------------------------------------------------
+# DPoP (RFC 9449) helpers
+# ---------------------------------------------------------------------------
+
+function b64url {
+  base64 | tr -d '=\n' | tr '/+' '_-'
+}
+
+# Load the DPoP private key (EC P-256), or generate it if the file is missing.
+# The key must be kept between calls : tokens are bound to it.
+function dpop_init_key {
+  if [ ! -f "$DPOP_KEY" ]; then
+    (umask 077 && openssl ecparam -genkey -name prime256v1 -noout -out "$DPOP_KEY" 2>/dev/null) || {
+      echo "Error: unable to generate DPoP key in $DPOP_KEY" >&2
+      exit 1
+    }
+    echo "-- DPoP key generated in $DPOP_KEY (reuse it with --dpop-key)" >&2
+  fi
+  local pub
+  pub=$(openssl ec -in "$DPOP_KEY" -pubout -outform DER 2>/dev/null | tail -c 64 | xxd -p | tr -d '\n')
+  if [ ${#pub} -ne 128 ]; then
+    echo "Error: $DPOP_KEY is not an EC P-256 private key" >&2
+    exit 1
+  fi
+  local x y
+  x=$(echo -n ${pub:0:64} | xxd -r -p | b64url)
+  y=$(echo -n ${pub:64:64} | xxd -r -p | b64url)
+  # members in lexicographic order, no whitespace : required for the RFC 7638 thumbprint
+  DPOP_JWK="{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"$x\",\"y\":\"$y\"}"
+  DPOP_JKT=$(printf '%s' "$DPOP_JWK" | openssl dgst -sha256 -binary | b64url)
+}
+
+# dpop_proof HTM HTU [ACCESS_TOKEN]
+# Print a signed DPoP proof JWT (ES256). With an access token, the "ath" claim is added.
+function dpop_proof {
+  local htm=$1 htu=${2%%[?#]*} token=$3
+  local ath=""
+  [ -n "$token" ] && ath=$(printf '%s' "$token" | openssl dgst -sha256 -binary | b64url)
+  local header payload sig
+  header=$(printf '{"typ":"dpop+jwt","alg":"ES256","jwk":%s}' "$DPOP_JWK" | b64url)
+  payload=$(jq -cn \
+    --arg jti "$(openssl rand -hex 16)" --arg htm "$htm" --arg htu "$htu" \
+    --argjson iat "$(date +%s)" --arg ath "$ath" --arg nonce "$DPOP_NONCE" \
+    '{jti:$jti, htm:$htm, htu:$htu, iat:$iat}
+     + (if $ath != "" then {ath:$ath} else {} end)
+     + (if $nonce != "" then {nonce:$nonce} else {} end)' | tr -d '\n' | b64url)
+  # openssl produces a DER signature, JWS needs raw r||s (2 x 32 bytes)
+  sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$DPOP_KEY" \
+    | openssl asn1parse -inform DER 2>/dev/null \
+    | awk -F: '/INTEGER/{print $NF}' \
+    | while read i; do printf '%064s' "$i" | tr ' ' 0 | tail -c 64; done \
+    | xxd -r -p | b64url)
+  echo "$header.$payload.$sig"
+}
+
+# oidc_curl METHOD URL ACCESS_TOKEN_FOR_ATH [curl args...]
+# Send a request. With --enable-dpop, add a DPoP proof and, if the server asks for
+# a nonce (error "use_dpop_nonce", RFC 9449 section 8/9), retry once with it.
+function oidc_curl {
+  local htm=$1 htu=$2 token=$3
+  shift 3
+  if [[ "$DPOP" != 'true' ]]; then
+    curl -sS --request "$htm" --url "$htu" "$@"
+    return
+  fi
+  local headers body nonce
+  headers=$(mktemp)
+  body=$(curl -sS -D "$headers" --request "$htm" --url "$htu" \
+    --header "DPoP: $(dpop_proof "$htm" "$htu" "$token")" "$@")
+  nonce=$(grep -i '^dpop-nonce:' "$headers" | tail -1 | cut -d: -f2- | tr -d ' \r')
+  if [ -n "$nonce" ] && { echo "$body" | grep -q use_dpop_nonce || grep -qi 'use_dpop_nonce' "$headers"; }; then
+    echo "-- DPoP-Nonce required by server: $nonce" >&2
+    DPOP_NONCE=$nonce
+    body=$(curl -sS -D "$headers" --request "$htm" --url "$htu" \
+      --header "DPoP: $(dpop_proof "$htm" "$htu" "$token")" "$@")
+  fi
+  rm -f "$headers"
+  echo "$body"
+}
+
+# Authorization header for a protected resource : "DPoP" scheme for bound tokens
+function auth_scheme {
+  [[ "$DPOP" == 'true' ]] && echo DPoP || echo Bearer
+}
+
+# ---------------------------------------------------------------------------
+# Operations
+# ---------------------------------------------------------------------------
 
 function get_oidc_server_infos {
     curl -sS $OPENID_ENDPOINT | jq $FIELD -r
 }
 
 function client_credentials {
-    curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
-      --data grant_type=client_credentials \
- | jq $FIELD -r
+      --data grant_type=client_credentials
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function token_exchange {
-    curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
       --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:access_token" \
       --data subject_token=$ACCESS_TOKEN \
-      --data subject_issuer=$ISSUER \
- | jq $FIELD -r
-
+      --data subject_issuer=$ISSUER
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function resource_owner_password_grant {
-    curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data username=$USERNAME \
       --data password=$PASSWORD \
       --data scope=$SCOPE \
-      --data grant_type=password \
- | jq $FIELD -r
-
+      --data grant_type=password
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function jwt_bearer {
-    curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data scope=$SCOPE \
       --data-urlencode assertion=$ASSERTION \
-      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer" \
- | jq $FIELD -r
-
+      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer"
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function refresh_token {
-    curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data refresh_token=$REFRESH_TOKEN \
-      --data grant_type=refresh_token \
- | jq $FIELD -r
-
+      --data grant_type=refresh_token
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function token_introspect {
@@ -93,11 +179,11 @@ function revoke {
 }
 
 function user_info {
-    curl -sS --request GET --url $USERINFO_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --header "Authorization: Bearer $ACCESS_TOKEN"\
- | jq $FIELD -r
+      --header "Authorization: $(auth_scheme) $ACCESS_TOKEN"
+    )
+    oidc_curl GET "$USERINFO_ENDPOINT" "$ACCESS_TOKEN" "${args[@]}" | jq $FIELD -r
 }
 
 function device_code {
@@ -110,14 +196,14 @@ function device_code {
 }
 
 function poll_token {
-  curl -sS --request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
       --data-urlencode device_code=$DEVICE_CODE \
-      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code" \
-  | jq $FIELD -r
+      --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:device_code"
+    )
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function implicit_grant {
@@ -175,8 +261,7 @@ function implicit_grant {
 function pushed_authorization_request {
   # RFC 9126 : push the authorization request parameters to the PAR endpoint,
   # the server answers with a request_uri to be used in the authorization request.
-  par_args=(--request POST --url $PAR_ENDPOINT \
-    --header 'Accept: */*' \
+  par_args=(--header 'Accept: */*' \
     --header 'Content-Type: application/x-www-form-urlencoded' \
     --data client_id=$CLIENT_ID \
     --data client_secret=$CLIENT_SECRET \
@@ -189,7 +274,8 @@ function pushed_authorization_request {
   [[ "$ADD_STATE" == 'true' ]] && par_args+=(--data state="$STATE")
   [[ "$ADD_NONCE" == 'true' ]] && par_args+=(--data nonce="$NONCE")
   [[ "$PKCE" == 'true' ]] && par_args+=(--data code_challenge_method=S256 --data code_challenge="$CHALLENGE")
-  REQUEST_URI=$(curl -sS "${par_args[@]}" | jq .request_uri -r)
+  # with --enable-dpop, oidc_curl adds a DPoP proof : the code will be bound to the key
+  REQUEST_URI=$(oidc_curl POST "$PAR_ENDPOINT" "" "${par_args[@]}" | jq .request_uri -r)
 }
 
 function authorization_code_grant {
@@ -208,6 +294,8 @@ function authorization_code_grant {
     [[ "$ADD_STATE" == 'true' ]] && params="$params&state=$STATE"
     [[ "$ADD_NONCE" == 'true' ]] && params="$params&nonce=$NONCE"
     [[ "$PKCE" == 'true' ]] && params="$params&code_challenge_method=S256&code_challenge=$CHALLENGE"
+    # RFC 9449 section 10 : bind the authorization code to the DPoP key
+    [[ "$DPOP" == 'true' ]] && params="$params&dpop_jkt=$DPOP_JKT"
   fi
   echo "OPEN THIS URI IN YOUR WEB BROWSER"
   echo "$params"
@@ -258,8 +346,7 @@ function authorization_code_grant {
 }
 
 function auth_code {
-    args=(--request POST --url $TOKEN_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
@@ -270,18 +357,22 @@ function auth_code {
     [[ "$ADD_STATE" == 'true' ]] && args+=(--data state="$STATE")
     [[ "$ADD_NONCE" == 'true' ]] && args+=(--data nonce="$NONCE")
     [[ "$PKCE" == 'true' ]] && args+=(--data code_verifier="$VERIFIER")
-    curl -sS "${args[@]}" | jq $FIELD -r
+    oidc_curl POST "$TOKEN_ENDPOINT" "" "${args[@]}" | jq $FIELD -r
 }
 
 function end_session {
-    curl -sS --request POST --url $END_SESSION_ENDPOINT \
-      --header 'Accept: */*' \
+    args=(--header 'Accept: */*' \
       --header 'Content-Type: application/x-www-form-urlencoded' \
-      --header "Authorization: Bearer $ACCESS_TOKEN" \
+      --header "Authorization: $(auth_scheme) $ACCESS_TOKEN" \
       --data client_id=$CLIENT_ID \
       --data client_secret=$CLIENT_SECRET \
-      --data refresh_token=$REFRESH_TOKEN \
- | jq $FIELD -r
+      --data refresh_token=$REFRESH_TOKEN
+    )
+    oidc_curl POST "$END_SESSION_ENDPOINT" "$ACCESS_TOKEN" "${args[@]}" | jq $FIELD -r
+}
+
+function dpop_proof_operation {
+    dpop_proof "$HTM" "$HTU" "$ACCESS_TOKEN"
 }
 
 function gen_pkce_codes() {
@@ -301,7 +392,7 @@ function show_help {
 echo "PLEASE-OPEN.IT BASH CLIENT"
 echo "SYNOPSIS"
 echo ""
-echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par "
+echo "oidc-client.sh --operation OP --openid-endpoint [--authorization-endpoint --token-introspection-endpoint --revocation-endpoint --pushed-authorization-request-endpoint --token-endpoint --end-session-endpoint --device-authorization-endpoint --userinfo-endpoint] --client-id --client-secret --username --password --scope --access-token --refresh-token --token --token-type-hint --issuer --assertion --redirect-uri --authorization-code --device-code --acr --field --enable-pkce --enable-par --enable-dpop --dpop-key --dpop-nonce --htm --htu "
 
 
 
@@ -326,12 +417,18 @@ echo "    revoke"
 echo "    user_info"
 echo "    device_code"
 echo "    poll_token"
+echo "    dpop_proof"
+echo "    dpop_jkt"
 echo ""
 echo " --field : filter for JQ"
 echo " --redirect-http-port : open a port and listen for a redirect"
 echo " --random-redirect-http-port : open a random port and listen for a redirect"
 echo " --enable-pkce: to use PKCE authorization code flow"
 echo " --enable-par: to push the authorization request (RFC 9126) before authorization_code_grant"
+echo " --enable-dpop: bind tokens to a key with DPoP proofs (RFC 9449)"
+echo " --dpop-key FILE: EC P-256 private key for DPoP, generated if missing (default: ./dpop-key.pem)"
+echo " --dpop-nonce NONCE: server provided nonce to put in the DPoP proof"
+echo " --htm / --htu: HTTP method and URL of the request, for the dpop_proof operation"
 
 echo ""
 echo "More : "
@@ -421,6 +518,34 @@ while (( "$#" )); do
     --enable-pkce)
       PKCE=true
       shift
+      ;;
+    --enable-dpop)
+      DPOP=true
+      shift
+      ;;
+    --dpop-key)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        DPOP_KEY=$2
+        shift 2
+      fi
+      ;;
+    --dpop-nonce)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        DPOP_NONCE=$2
+        shift 2
+      fi
+      ;;
+    --htm)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        HTM=$2
+        shift 2
+      fi
+      ;;
+    --htu)
+      if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
+        HTU=$2
+        shift 2
+      fi
       ;;
     --token-endpoint)
       if [ -n "$2" ] && [ ${2:0:1} != "-" ]; then
@@ -561,6 +686,8 @@ while (( "$#" )); do
   esac
 done
 
+
+[[ "$DPOP" == 'true' ]] && dpop_init_key
 
 case "$OPERATION" in
   get_oidc_server_infos)
@@ -837,6 +964,19 @@ case "$OPERATION" in
       TOKEN_ENDPOINT=$(curl -sS $OPENID_ENDPOINT | jq .token_endpoint -r)
     fi
     poll_token
+    ;;
+  dpop_proof)
+    if [ -z "$HTU" ]; then
+      echo "Error: --htu is missing" >&2
+      exit 1
+    fi
+    HTM=${HTM:-GET}
+    dpop_init_key
+    dpop_proof_operation
+    ;;
+  dpop_jkt)
+    dpop_init_key
+    echo "$DPOP_JKT"
     ;;
     *)
     echo "unsupported operation"
